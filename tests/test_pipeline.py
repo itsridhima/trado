@@ -60,8 +60,11 @@ class FakeSpeaker:
     def __init__(self):
         self.said = []
 
-    def say(self, text):
-        self.said.append(text)
+    def say(self, text, on_start=None):
+        if text:
+            self.said.append(text)
+        if on_start:
+            on_start()  # a fake voice "starts" the moment it is given text
 
     def stop(self):
         pass
@@ -100,7 +103,7 @@ class Harness:
                  point_fix="none", model=""):
         env = {"GROQ_API_KEY": FAKE_KEY, "TRADO_MEMORY": str(memory), "TRADO_TTS": "off",
                "TRADO_SEND_SCREEN": "true" if screenshots else "false", "TRADO_SCREEN_MODE": screen_mode,
-               "TRADO_POINTING": pointing, "TRADO_POINT_FIX": point_fix, "TRADO_LLM_MODEL": model}
+               "TRADO_POINTING": pointing, "TRADO_CURSOR": "false", "TRADO_POINT_FIX": point_fix, "TRADO_LLM_MODEL": model}
         self.guard = mock.Mock(check=mock.Mock(return_value=(True, "")))  # stands in for the sensitive-page check
         with mock.patch.dict(os.environ, env, clear=True), mock.patch("trado.config.find_env_file", return_value=None):
             self.settings = config.load_settings()

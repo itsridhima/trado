@@ -32,6 +32,7 @@ Trado is a voice-only AI buddy for Windows that teaches trading and investing
 
 ## Layout
 - `trado/` code; `trado/stt/` speech-to-text, `trado/llm/` AI answers, `trado/tts/` voice out (each swappable)
+- `trado/engine.py` the question flow (announces `trado/events.py` events, never prints); `trado/main.py` is the terminal front end
 - `trado/guardrails.py` rule checks; `tools/` helper scripts (guardrail runner)
 - `tests/` tests and `guardrail_questions.md`
 - `docs/` the project web page (`docs/index.html`, served by GitHub Pages)
@@ -44,11 +45,11 @@ Pressing the hotkey again interrupts. `python -m tools.run_guardrails` checks an
 Round 2 so far: short memory (last 5 exchanges, text only, in memory only; "forget that" clears it) is built and tested,
 and screenshots are sent only when the question looks screen-related (trado/screen_need.py; TRADO_SCREEN_MODE=always disables the rule).
 Pointing, first half: the AI's [POINT:x,y:label] tag is hidden, validated and printed as a screen position (trado/pointing.py);
-the glowing cursor overlay is NOT built yet. Calibrate with `python -m tools.run_pointing_test` (also try --aspect 16:9).
+the glowing cursor now flies to each target in the terminal version too (trado/ui/runner.py, TRADO_CURSOR), one after another in time with the voice (several [POINT] tags per answer, each BEFORE the sentence it explains; trado/pointing.py PointTagFilter + MARK, engine.py, tts say(on_start)). Calibrate with `python -m tools.run_pointing_test` (also try --aspect 16:9).
 Measured: for qwen/qwen3.8-27b on Groq the AI's up-and-down pointer number is too small by height/width, and its sideways number
 is accurate only when the screenshot is <= ~1008 px wide; trado/pointing.py applies the fix per model (HEIGHT_FIX_MODELS).
 UI prototypes (not connected to the AI yet): trado/ui/panel.py (thin top line that opens a small panel) and
 trado/ui/overlay.py (glowing cursor, hidden from screenshots, tested by the user); design in design/panel-mockup.html. Uses PySide6.
-Not built yet (rest of Round 2+): the pointing overlay, trading knowledge notes, tray/privacy, first-run setup, installer.
+Not built yet (rest of Round 2+): the panel/app without a terminal, drawing and diagrams, trading knowledge notes, tray/privacy, first-run setup, installer.
 Plan: build in rounds (basic -> add a few things -> refine); the user tests after each round.
 Free tiers change: Llama 4 Scout was retired in July 2026, so keep model names configurable in `.env`.

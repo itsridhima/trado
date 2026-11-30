@@ -16,7 +16,13 @@ _TAG = re.compile(
     re.I,
 )
 _ANY_TAG = re.compile(r"\[POINT:[^\]]*\]", re.I)
+_NONE_TAG = re.compile(r"^\[POINT:\s*none", re.I)
 _OPENING = "[POINT"
+
+# Where a pointer tag stood in the text: PointTagFilter leaves this one private character behind for every real tag, so the
+# engine can tell which sentence a tag belongs to (a tag comes BEFORE the sentence that explains that thing).
+MARK = ""
+MAX_POINTS = 6  # at most this many things are pointed at in one answer
 
 
 @dataclass(frozen=True)
@@ -97,6 +103,11 @@ def describe_target(target: Target) -> str:
     )
 
 
+def strip_marks(text: str) -> str:
+    """Remove the position marks left by PointTagFilter."""
+    return text.replace(MARK, "")
+
+
 def strip_point_tags(text: str) -> str:
     """Remove every [POINT:...] tag from a finished piece of text."""
     return re.sub(r"[ \t]+\n", "\n", _ANY_TAG.sub("", text)).strip()
@@ -109,7 +120,8 @@ class PointTagFilter:
 
     def __init__(self) -> None:
         self._held = ""
-        self.tag: str | None = None
+        self.tag: str | None = None  # the last tag seen (of any kind)
+        self.tags: list[str] = []  # every real (not "none") tag, in order; MARK in the text stands for the next one
 
     def feed(self, text: str) -> str:
         buffer, self._held = self._held + text, ""
@@ -128,6 +140,9 @@ class PointTagFilter:
                     self._held = rest  # wait for the rest of the tag
                     break
                 self.tag = rest[: end + 1]
+                if not _NONE_TAG.match(self.tag):
+                    self.tags.append(self.tag)
+                    visible.append(MARK)
                 buffer = rest[end + 1:]
             elif _OPENING.startswith(upper):
                 self._held = rest  # might still turn into "[POINT"

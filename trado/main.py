@@ -1,22 +1,18 @@
 """Hold the hotkey, speak, release: Trado transcribes, looks at your screen, answers in text and out loud."""
 
 import sys
-import threading
 
-from trado.audio import Recorder, is_too_quiet, list_input_devices
+from trado.audio import Recorder, list_input_devices
 from trado.config import load_settings
+from trado.engine import Engine
+from trado.events import AnswerEnd, Heard, Listening, Notice, Point, Recorded, Say, Sentence, Sorry, Thinking, Transcribing
 from trado.hotkey import HoldToTalkHotkey, describe_hotkey
 from trado.llm import LlmError, create_llm_provider
-from trado.memory import ConversationMemory, is_forget_request, is_non_answer
-from trado.privacy import redact_sensitive
-from trado.pointing import PointTagFilter, describe_target, parse_point_tag, resolve_height_fix
+from trado.pointing import describe_target
 from trado.screen import capture_screen, make_dpi_aware
-from trado.screen_need import needs_screenshot
 from trado.sensitive_page import PageGuard
 from trado.stt import SttError, create_provider
-from trado.textsafe import sanitize_message, strip_control
 from trado.tts import NullSpeaker, TtsError, create_speaker
-from trado.tts.text import SentenceSplitter, clean_for_speech
 
 
 def _beep() -> None:
@@ -27,6 +23,43 @@ def _beep() -> None:
         winsound.Beep(1000, 70)
     except Exception:
         pass
+
+
+def make_printer(show_points: bool = True):
+    """The terminal front end: print each message the engine sends, exactly as Trado always has.
+    With the glowing cursor on, the cursor shows where Trado points, so the text line is left out."""
+
+    def printer(event) -> None:
+        if isinstance(event, Point) and not show_points:
+            return
+        _print_event(event)
+
+    return printer
+
+
+def _print_event(event) -> None:
+    if isinstance(event, Listening):
+        print("Listening... (release the key when done)")
+    elif isinstance(event, Recorded):
+        print(f"  (recorded {event.seconds:.1f}s, {event.note})")
+    elif isinstance(event, Transcribing):
+        print("Transcribing...")
+    elif isinstance(event, Heard):
+        print(f'You said: "{event.text}"')
+    elif isinstance(event, Thinking):
+        print("Thinking...")
+    elif isinstance(event, Say):
+        print(f"Trado: {event.text}")
+    elif isinstance(event, Sentence):
+        print(("" if not event.first else "Trado: ") + event.text + " ", end="", flush=True)
+    elif isinstance(event, AnswerEnd):
+        print()
+    elif isinstance(event, Point):
+        print(describe_target(event.target))
+    elif isinstance(event, Sorry):
+        print(f"\nSorry: {event.message}" if event.mid_answer else f"Sorry: {event.message}")
+    elif isinstance(event, Notice):
+        print(("\n" if event.leading_newline else "") + event.text)
 
 
 def _print_where() -> None:
@@ -87,8 +120,16 @@ def main() -> None:
         run_setup()
         return
 
-    make_dpi_aware()
     settings = load_settings()
+    app = None
+    if settings.cursor:
+        try:
+            from trado.ui.runner import make_app
+
+            app = make_app()  # Qt first: it sets up per-monitor screen scaling itself
+        except Exception as err:
+            print(f"(The glowing cursor is not available: {type(err).__name__}. Carrying on with text only.)")
+    make_dpi_aware()
 
     try:
         stt = create_provider(settings)
@@ -105,154 +146,19 @@ def main() -> None:
         print(f"Voice problem: {err}\n  Carrying on with text only.")
         speaker = NullSpeaker()
 
-    # Some AI models give an up-and-down pointer number that is too small by height/width. This was measured for the
-    # default model with python -m tools.run_pointing_test, so the correction is applied only to models known to need it.
-    height_fix = resolve_height_fix(settings.llm_model, settings.point_fix)
     page_guard = PageGuard(settings.sensitive_pages)
-    memory = ConversationMemory(settings.memory_exchanges)  # recent questions and answers, text only, never saved
+    engine = Engine(
+        settings, make_printer(show_points=app is None), stt=stt, llm=llm, speaker=speaker, recorder=recorder,
+        page_guard=page_guard, capture=capture_screen, beep=_beep,
+    )
+    height_fix = engine.height_fix
+    on_press, on_release = engine.on_press, engine.on_release
+    front = None
+    if app is not None:
+        from trado.ui.runner import CursorFront
 
-    # Each press of the hotkey starts a new "turn". Work belonging to an older turn
-    # quietly stops itself, which is how pressing the key interrupts Trado.
-    turn_lock = threading.Lock()
-    current_turn = [0]
-    working = [False]  # True while an answer is being fetched or written
-    interrupting = [False]  # True if the last key press interrupted Trado
-
-    def is_current(turn: int) -> bool:
-        return turn == current_turn[0]
-
-    def handle_question(wav: bytes, turn: int, seconds: float, peak: float, note: str) -> None:
-        working[0] = True
-        try:
-            print(f"  (recorded {seconds:.1f}s, {note})")
-            if is_too_quiet(peak):
-                print("(I barely heard anything, so I didn't send it. Speak closer to the mic or raise its volume.)")
-                return
-            print("Transcribing...")
-            try:
-                question = stt.transcribe(wav)
-            except SttError as err:
-                if is_current(turn):
-                    print(f"Sorry: {sanitize_message(str(err))}")
-                return
-            if not is_current(turn):
-                return
-            if settings.debug:
-                confidence = getattr(stt, "last_confidence", None)
-                if confidence is not None:
-                    print(f"  [debug] speech confidence {confidence:.2f} (closer to 0 is better; below -1.0 is rejected)")
-            if not question:
-                print("(I didn't catch any words.)")
-                return
-            question, hidden = redact_sensitive(strip_control(question))  # private-looking details never reach the AI
-            if hidden:
-                print("(I hid what looked like private details in your words before asking the AI. Please don't say them aloud.)")
-            print(f'You said: "{question}"')
-
-            if memory.max_exchanges and is_forget_request(question):
-                memory.clear()
-                reply = "Okay, I've forgotten our conversation."
-                print(f"Trado: {reply}")
-                speaker.say(reply)
-                return
-
-            image = None
-            capture = None  # the screenshot plus where it came from, so a pointer position can become a real one
-            if settings.send_screen:
-                if settings.screen_mode == "auto" and not needs_screenshot(question, len(memory) > 0):
-                    print("(This isn't about your screen, so no screenshot was sent. Say \"look at my screen\" to include one.)")
-                else:
-                    allowed, note = page_guard.check()  # may show a Yes/No box on login, KYC, bank or broker pages
-                    if note:
-                        print(note)
-                    if not is_current(turn):
-                        return
-                    if allowed:
-                        try:
-                            capture = capture_screen(settings.screen_max_side)  # kept in memory only
-                            image = capture.jpeg
-                        except Exception as err:
-                            print(f"(Couldn't capture the screen: {type(err).__name__}. Answering without it.)")
-
-            print("Thinking...")
-            started = False
-            splitter = SentenceSplitter()
-            shown_parts: list[str] = []  # exactly what you saw and heard, which is what gets remembered
-
-            def emit(sentences: list[str]) -> None:
-                """Show and speak finished sentences, after hiding anything that looks like private details."""
-                nonlocal started
-                for sentence in sentences:
-                    if not is_current(turn):
-                        return
-                    shown, _ = redact_sensitive(strip_control(sentence))
-                    print(("" if started else "Trado: ") + shown + " ", end="", flush=True)
-                    started = True
-                    shown_parts.append(shown)
-                    spoken = clean_for_speech(shown)
-                    if spoken:
-                        speaker.say(spoken)
-
-            tag_filter = PointTagFilter()  # hides the [POINT:...] tag from the screen, the voice and the memory
-            try:
-                for piece in llm.stream_answer(
-                    question, image, memory.messages(),
-                    cancelled=lambda: not is_current(turn),
-                    image_size=capture.image_size if capture else None,
-                ):
-                    if not is_current(turn):
-                        return  # you pressed the key again: stop quietly
-                    emit(splitter.feed(tag_filter.feed(piece)))
-                emit(splitter.feed(tag_filter.flush()))
-                emit(splitter.flush())
-                print()
-                if settings.pointing != "off" and is_current(turn):
-                    target = parse_point_tag(
-                        tag_filter.tag, capture.geometry if capture else None, correct_height=height_fix
-                    )
-                    if target:
-                        print(describe_target(target))
-            except LlmError as err:
-                if is_current(turn):
-                    message = sanitize_message(str(err))
-                    print(f"\nSorry: {message}" if started else f"Sorry: {message}")
-            finally:
-                spoken_answer = " ".join(shown_parts)
-                # An interrupted answer is remembered (you heard that part), but "I didn't catch that" is not.
-                if shown_parts and not is_non_answer(spoken_answer):
-                    memory.add(question, spoken_answer)
-        except Exception as err:  # never let one bad request kill the app
-            if is_current(turn):
-                print(f"\nUnexpected error ({type(err).__name__}). Please try again.")
-        finally:
-            if is_current(turn):
-                working[0] = False
-
-    def on_press() -> None:
-        with turn_lock:
-            interrupting[0] = working[0] or speaker.is_speaking()
-            working[0] = False
-            current_turn[0] += 1  # cancels any answer still being written or spoken
-        speaker.stop()
-        try:
-            if settings.beep:
-                _beep()
-            recorder.start()
-            print("Listening... (release the key when done)")
-        except Exception as err:
-            print(f"Could not open the microphone: {err}")
-
-    def on_release() -> None:
-        wav = recorder.stop()
-        if wav is None:
-            print("(Stopped.)" if interrupting[0] else "(Too short, hold the key while you speak.)")
-            interrupting[0] = False
-            return
-        interrupting[0] = False
-        with turn_lock:
-            turn = current_turn[0]
-        info = (recorder.last_seconds, recorder.last_peak, recorder.volume_note())
-        threading.Thread(target=handle_question, args=(wav, turn, *info), daemon=True).start()
+        front = CursorFront(app, engine, make_printer(show_points=False))
+        on_press = front.wrap_press(on_press)
 
     try:
         hotkey = HoldToTalkHotkey(hotkey_spec, on_press, on_release)
@@ -278,7 +184,12 @@ def main() -> None:
         print(f"         Login, KYC, bank and broker pages: Trado {guard_text} (TRADO_SENSITIVE_PAGES=ask|skip|send).")
     else:
         print("Screenshots are OFF (TRADO_SEND_SCREEN=false). Only your question is sent.")
-    if settings.pointing == "print":
+    if front is not None and settings.pointing != "off":
+        print("Pointing: when your question is about something on the screen, a glowing cursor flies to it, shows a short")
+        print("         label, then comes back (it also comes back if you move the mouse or press the hotkey).")
+        print(f"         Screenshots are sent {settings.screen_max_side} pixels wide; height correction for this model: "
+              f"{'on' if height_fix else 'off'}.")
+    elif settings.pointing == "print":
         print("Pointing (early test): when your question is about something on the screen, Trado prints where it would")
         print("         point. There is no glowing cursor yet. Set TRADO_POINTING=off to hide those lines.")
         print(f"         Screenshots are sent {settings.screen_max_side} pixels wide; height correction for this model: "
@@ -294,6 +205,12 @@ def main() -> None:
     if settings.env_file_synced:
         print("WARNING: your key file is inside a cloud-synced folder (such as OneDrive), so your key may be copied")
         print("         to the cloud. Run  python -m trado --setup  to keep it in a private local folder instead.")
+    if front is not None:
+        front.run(hotkey)  # the glowing cursor owns the main thread; Ctrl+C ends it
+        print("\nBye!")
+        speaker.stop()
+        hotkey.stop()
+        return
     hotkey.start()
     try:
         while hotkey.is_alive():

@@ -139,3 +139,29 @@ class ScoringTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MultiPointingToolTests(unittest.TestCase):
+    def test_three_correct_pointers_in_order_score_three(self):
+        from tools.run_multi_pointing_test import ASKED, score_three
+        from tools.run_pointing_test import TARGETS, centre, scaled_targets
+
+        size = (1008, 630)
+        targets = scaled_targets(1008 / 1568)
+        tags = []
+        for name in ASKED:
+            cx, cy = centre(targets[name])
+            tags.append(f"[POINT:{round(cx)},{round(cy)}:{name}]")
+        hits, details = score_three(tags, size, targets, ASKED, correct_height=False)
+        self.assertEqual(hits, 3)
+        self.assertTrue(all(ok for _, _, ok in details))
+
+    def test_a_missing_or_wrong_pointer_is_counted_as_a_miss(self):
+        from tools.run_multi_pointing_test import ASKED, score_three
+        from tools.run_pointing_test import scaled_targets
+
+        size = (1008, 630)
+        targets = scaled_targets(1008 / 1568)
+        hits, details = score_three(["[POINT:5,5:Nowhere]"], size, targets, ASKED, correct_height=False)
+        self.assertEqual(hits, 0)
+        self.assertEqual(details[1][1], "no pointer given")

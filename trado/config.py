@@ -123,6 +123,7 @@ class Settings:
     env_file: str  # which key file was loaded ("" if none)
     env_file_synced: bool  # True if that file is inside a cloud-synced folder
     env_overrides: tuple  # names of settings where the Windows environment overrides the key file
+    cursor: bool = True  # True = the glowing cursor flies to what Trado points at; False = text only
 
 
 def load_settings() -> Settings:
@@ -158,4 +159,5 @@ def load_settings() -> Settings:
         env_file=str(env_file) if env_file else "",
         env_file_synced=bool(env_file and is_synced_path(env_file)),
         env_overrides=overrides,
+        cursor=_flag("TRADO_CURSOR", True),
     )

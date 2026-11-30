@@ -13,7 +13,7 @@ import math
 import sys
 import time
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QPainter, QPainterPath, QPolygonF, QRadialGradient
@@ -23,7 +23,9 @@ from trado.ui.panel import _no_focus
 
 FOLLOW_OFFSET = QPointF(18, 20)  # the companion sits just beside the real mouse pointer
 FLY_SECONDS = 0.9
-HOLD_SECONDS = 2.6
+MIN_HOLD = 2.0  # stay at each target at least this long, so every one can be seen
+RETURN_DELAY = 0.6  # after the last thing has been said, wait this long, then go back
+MAX_HOLD = 30.0  # safety: never stay pointing longer than this without a reason
 CANCEL_DISTANCE = 70  # if your mouse moves this far (screen units) while pointing, the cursor comes back
 GLOW = QColor(45, 212, 191)
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
@@ -38,6 +40,15 @@ def physical_to_logical(x: float, y: float, geo_left: float, geo_top: float, dpr
 
 def logical_to_physical(x: float, y: float, geo_left: float, geo_top: float, dpr: float) -> tuple[float, float]:
     return geo_left + (x - geo_left) * dpr, geo_top + (y - geo_top) * dpr
+
+
+def screen_index_for_physical(screens: list[tuple], x: float, y: float) -> int:
+    """Which screen holds this REAL pixel? Each screen is (left, top, logical width, logical height, scale).
+    A screen's real size is its logical size times its scale. Falls back to the first screen if none matches."""
+    for i, (left, top, width, height, dpr) in enumerate(screens):
+        if left <= x < left + width * dpr and top <= y < top + height * dpr:
+            return i
+    return 0
 
 
 def bezier(p0: QPointF, p1: QPointF, p2: QPointF, t: float) -> QPointF:
@@ -148,11 +159,50 @@ class _OverlayWindow(QWidget):
             p.drawText(box, Qt.AlignCenter, s.label)
 
 
+@dataclass
+class PointPlan:
+    """The list of things to visit, in order, and when to move on. Pure logic (no windows), so it can be tested."""
+
+    queue: list = field(default_factory=list)  # (x, y, label) in Qt screen units, waiting to be visited
+    released: bool = False  # True once Trado has finished speaking: nothing more will be added
+    released_at: float = 0.0
+    cancelled: bool = False  # the mouse moved or the hotkey was pressed: forget it all until the next answer
+
+    def add(self, item) -> None:
+        if not self.cancelled:
+            self.queue.append(item)
+            self.released = False
+
+    def release(self, now: float) -> None:
+        if not self.cancelled:
+            self.released, self.released_at = True, now
+
+    def cancel(self) -> None:
+        self.queue.clear()
+        self.cancelled, self.released = True, False
+
+    def reset(self) -> None:
+        self.queue.clear()
+        self.cancelled = self.released = False
+
+    def decide(self, now: float, hold_started: float) -> str:
+        """While holding at a target: "next" (visit the next one), "back" (go back to the mouse) or "wait"."""
+        held = now - hold_started
+        if self.queue and held >= MIN_HOLD:
+            return "next"
+        if not self.queue and self.released and held >= MIN_HOLD and now - self.released_at >= RETURN_DELAY:
+            return "back"
+        if not self.queue and held >= MAX_HOLD:
+            return "back"
+        return "wait"
+
+
 class CursorCompanion:
     """Owns the overlay windows and the follow / fly / hold / return behaviour."""
 
     def __init__(self):
         self.state = _State(pos=QPointF(QCursor.pos()) + FOLLOW_OFFSET)
+        self.plan = PointPlan()
         self.visible = True
         self.windows = [_OverlayWindow(s, self) for s in QGuiApplication.screens()]
         self._last_rect = QRect()
@@ -173,29 +223,57 @@ class CursorCompanion:
     def hidden_from_capture(self) -> bool:
         return all(w.hidden_from_capture for w in self.windows)
 
+    def point_logical(self, x: float, y: float, label: str = "") -> None:
+        """Add a point (Qt screen units) to visit. The cursor goes there now, or as soon as it has shown the one before."""
+        self.plan.add((x, y, clean_label(label)))
+
+    def point_physical(self, x: float, y: float, label: str = "") -> None:
+        """Add a REAL screen pixel (what trado/pointing.py gives) to visit."""
+        screens = QGuiApplication.screens()
+        infos = [(s.geometry().left(), s.geometry().top(), s.geometry().width(), s.geometry().height(), s.devicePixelRatio())
+                 for s in screens]
+        index = screen_index_for_physical(infos, x, y)
+        geo, dpr = screens[index].geometry(), screens[index].devicePixelRatio()
+        lx, ly = physical_to_logical(x, y, geo.left(), geo.top(), dpr)
+        self.point_logical(lx, ly, label)
+
+    def finish(self) -> None:
+        """Everything has been said: go back to the mouse once the last target has been shown."""
+        self.plan.release(time.monotonic())
+
+    def begin_answer(self) -> None:
+        """A new answer is starting: forget anything left over (and come back if still pointing)."""
+        self.plan.reset()
+        if self.state.mode in ("fly", "hold"):
+            self._start_back()
+
     def fly_to_logical(self, x: float, y: float, label: str = "") -> None:
-        """Fly to a point in Qt screen units, show the label, then come back."""
-        s = self.state
-        s.start, s.target = QPointF(s.pos), QPointF(x, y)
-        s.bend = bend_point(s.start, s.target)
-        s.label = clean_label(label)
-        s.mode, s.started_at = "fly", time.monotonic()
-        s.mouse_at_start = QPointF(QCursor.pos())
+        """Fly to one point, show the label, then come back (used by the demo and the self-test)."""
+        self.plan.reset()
+        self.plan.add((x, y, clean_label(label)))
+        self.plan.release(time.monotonic())
 
     def fly_to_physical(self, x: float, y: float, label: str = "") -> None:
-        """Fly to a REAL screen pixel (what trado/pointing.py gives)."""
-        screen = QGuiApplication.screenAt(QPointF(x, y).toPoint()) or QGuiApplication.primaryScreen()
-        geo, dpr = screen.geometry(), screen.devicePixelRatio()
-        lx, ly = physical_to_logical(x, y, geo.left(), geo.top(), dpr)
-        self.fly_to_logical(lx, ly, label)
+        self.plan.reset()
+        self.point_physical(x, y, label)
+        self.plan.release(time.monotonic())
 
     def cancel(self) -> None:
-        """Come back now (mouse moved, or the hotkey was pressed)."""
-        s = self.state
-        if s.mode in ("fly", "hold"):
+        """Come back now (mouse moved, or the hotkey was pressed) and forget the rest."""
+        self.plan.cancel()
+        if self.state.mode in ("fly", "hold"):
             self._start_back()
 
     # -- internals --
+    def _start_next(self, now: float) -> None:
+        x, y, label = self.plan.queue.pop(0)
+        s = self.state
+        s.start, s.target = QPointF(s.pos), QPointF(x, y)
+        s.bend = bend_point(s.start, s.target)
+        s.label = label
+        s.mode, s.started_at = "fly", now
+        s.mouse_at_start = QPointF(QCursor.pos())
+
     def _start_back(self) -> None:
         s = self.state
         s.start = QPointF(s.pos)
@@ -203,20 +281,28 @@ class CursorCompanion:
         s.bend = bend_point(s.start, s.target)
         s.mode, s.started_at = "back", time.monotonic()
 
+    def _mouse_moved_far(self, mouse: QPointF) -> bool:
+        m = self.state.mouse_at_start
+        return m is not None and math.hypot(mouse.x() - m.x(), mouse.y() - m.y()) > CANCEL_DISTANCE
+
     def _tick(self) -> None:
         s = self.state
         now = time.monotonic()
         old = s.pos
         mouse = QPointF(QCursor.pos())
         if s.mode == "follow":
-            goal = mouse + FOLLOW_OFFSET
-            s.pos = QPointF(s.pos.x() + (goal.x() - s.pos.x()) * 0.35, s.pos.y() + (goal.y() - s.pos.y()) * 0.35)
+            if self.plan.queue and not self.plan.cancelled:
+                self._start_next(now)
+            else:
+                goal = mouse + FOLLOW_OFFSET
+                s.pos = QPointF(s.pos.x() + (goal.x() - s.pos.x()) * 0.35, s.pos.y() + (goal.y() - s.pos.y()) * 0.35)
         elif s.mode in ("fly", "back"):
             t = min(1.0, (now - s.started_at) / FLY_SECONDS)
             if s.mode == "back":  # the destination is wherever your mouse is now
                 s.target = mouse + FOLLOW_OFFSET
             s.pos = bezier(s.start, s.bend, s.target, ease(t))
-            if s.mode == "fly" and math.hypot(mouse.x() - s.mouse_at_start.x(), mouse.y() - s.mouse_at_start.y()) > CANCEL_DISTANCE:
+            if s.mode == "fly" and self._mouse_moved_far(mouse):
+                self.plan.cancel()
                 self._start_back()
             elif t >= 1.0:
                 if s.mode == "fly":
@@ -225,10 +311,15 @@ class CursorCompanion:
                     s.mode, s.label = "follow", ""
         elif s.mode == "hold":
             s.pos = QPointF(s.target)
-            if math.hypot(mouse.x() - s.mouse_at_start.x(), mouse.y() - s.mouse_at_start.y()) > CANCEL_DISTANCE:
+            if self._mouse_moved_far(mouse):
+                self.plan.cancel()
                 self._start_back()
-            elif now - s.started_at >= HOLD_SECONDS:
-                self._start_back()
+            else:
+                decision = self.plan.decide(now, s.started_at)
+                if decision == "next":
+                    self._start_next(now)
+                elif decision == "back":
+                    self._start_back()
         if old is None or (old - s.pos).manhattanLength() > 0.01 or s.mode in ("hold", "fly"):
             self._repaint_all()
 

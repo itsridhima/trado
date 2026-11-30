@@ -3,7 +3,7 @@
 import unittest
 
 from trado.pointing import (
-    Geometry, PointTagFilter, describe_target, parse_point_tag, resolve_height_fix, strip_point_tags,
+    Geometry, MARK, PointTagFilter, describe_target, parse_point_tag, resolve_height_fix, strip_marks, strip_point_tags,
 )
 
 # A 2560x1600 laptop screen shrunk to a 1568x980 picture.
@@ -103,7 +103,7 @@ class StreamFilterTests(unittest.TestCase):
     def run_stream(self, chunks):
         f = PointTagFilter()
         shown = "".join(f.feed(c) for c in chunks) + f.flush()
-        return shown, f.tag
+        return shown.replace(MARK, ""), f.tag  # the position marks are tested separately below
 
     def test_tag_at_the_end_is_hidden_and_remembered(self):
         shown, tag = self.run_stream(["This is the quantity box. ", "[POINT:784,490:Quantity box]"])
@@ -136,6 +136,36 @@ class StreamFilterTests(unittest.TestCase):
         shown, tag = self.run_stream(["Nothing to show. [point:none]"])
         self.assertEqual(shown, "Nothing to show. ")
         self.assertEqual(tag, "[point:none]")
+
+
+
+class SeveralPointersTests(unittest.TestCase):
+    def feed_all(self, chunks):
+        f = PointTagFilter()
+        shown = "".join(f.feed(c) for c in chunks) + f.flush()
+        return shown, f
+
+    def test_every_tag_is_kept_in_order_and_leaves_a_mark_before_its_sentence(self):
+        text = "[POINT:10,20:Head and shoulders]Head and shoulders is a reversal. [POINT:30,40:Bearish flag]A bearish flag is a pause."
+        shown, f = self.feed_all([text])
+        self.assertEqual(f.tags, ["[POINT:10,20:Head and shoulders]", "[POINT:30,40:Bearish flag]"])
+        self.assertEqual(shown, MARK + "Head and shoulders is a reversal. " + MARK + "A bearish flag is a pause.")
+
+    def test_it_works_when_the_text_arrives_in_tiny_pieces(self):
+        text = "[POINT:1,2:A]First thing here. [POINT:3,4:B]Second thing here. [POINT:5,6:C]Third."
+        for size in (1, 2, 3, 7):
+            shown, f = self.feed_all([text[i:i + size] for i in range(0, len(text), size)])
+            self.assertEqual(len(f.tags), 3, size)
+            self.assertEqual(shown.count(MARK), 3, size)
+            self.assertNotIn("POINT", shown)
+
+    def test_a_none_tag_leaves_no_mark(self):
+        shown, f = self.feed_all(["Nothing to point at. [POINT:none]"])
+        self.assertEqual(f.tags, [])
+        self.assertNotIn(MARK, shown)
+
+    def test_marks_can_be_stripped(self):
+        self.assertEqual(strip_marks("a" + MARK + "b"), "ab")
 
 
 if __name__ == "__main__":

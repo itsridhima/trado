@@ -1,6 +1,25 @@
 # Changelog
 
 ## Unreleased
+### Pointing at several things, one after another (step 1 of the pointing upgrade)
+- Ask about several things at once ("explain head and shoulders and the bearish flag") and the cursor now visits each one in
+  order, flying there as Trado starts explaining it, staying while it explains, then going back after the last one.
+  Before, the AI gave one pointer at the end and the cursor flew once.
+- The AI puts a hidden pointer tag before the sentence about each thing (up to 6 per answer). Trado hides every tag, checks
+  each one, and keeps them in order. If you ask about something that is not on the screen, it says so and doesn't point.
+- The Windows voice now says exactly when each sentence starts, so the cursor moves in time with the words.
+- New `python -m tools.run_multi_pointing_test`: a fake page, one question about three items and one about a button that
+  isn't there (about 7 thousand free tokens).
+### The glowing cursor now points for real
+- When your question is about something on the screen, the glowing cursor now flies to it, shows a short label for a few
+  seconds, then comes back. It also comes back if you move the mouse a long way or press the hotkey again.
+  It is see-through, never takes a click, never takes keyboard focus, and is left out of Trado's own screenshots.
+- The cursor arrow follows your mouse while Trado is running. `TRADO_CURSOR=false` turns the cursor off (text only).
+- Works on scaled screens (for example 125%) and picks the right monitor on multi-monitor setups.
+### Engine split (no change for you; prepares the app version)
+- The question flow (record, transcribe, screenshot, answer, speak, point, remember) moved out of `trado/main.py` into
+  `trado/engine.py`. It no longer prints; it announces events (`trado/events.py`) and a front end decides what to do with them.
+  The terminal front end prints them exactly as before. The app version (next) will use the same engine.
 ### Round 2, step 4 (first half): the app look, as separate test windows (not connected to the AI yet)
 - New `design/panel-mockup.html`: the approved design (a thin line at the top of the screen that opens a small panel).
 - New top panel prototype (`python -m tools.run_panel_prototype`): a thin line at the top-centre that opens a small panel when

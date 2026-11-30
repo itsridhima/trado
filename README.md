@@ -21,14 +21,14 @@ There is no installer yet.
 4. It shows the answer and **speaks it sentence by sentence** with the built-in Windows voice.
 5. Press the hotkey again at any time to interrupt it.
 6. It remembers your last few questions, so follow-ups like "and what does that mean?" work. Say "forget that" to clear it.
-7. *Early test:* when your question is about one thing on the screen, Trado prints where it would point (a position on
-   your screen). The glowing cursor that actually flies there is the next step and is not built yet. The free AI model
-   needs a small, measured correction to its pointer numbers; Trado applies it automatically for the default model.
+7. *Early:* when your question is about one thing on the screen, a glowing cursor flies to it, shows a short label, and
+   comes back (`TRADO_CURSOR=false` turns it off). The free AI model needs a small, measured correction to its pointer
+   numbers; Trado applies it automatically for the default model.
 
-**Early prototypes (not connected yet):** a thin-line top panel and a glowing cursor, run as separate test windows with
-`python -m tools.run_panel_prototype` and `python -m tools.run_cursor_prototype --demo`.
+**Early prototype (not connected yet):** a thin-line top panel, run as a separate test window with
+`python -m tools.run_panel_prototype`. The cursor demo is `python -m tools.run_cursor_prototype --demo`.
 
-**Not built yet:** connecting that panel and cursor to Trado, a built-in trading knowledge
+**Not built yet:** the panel connected to Trado, running without a terminal, drawing and diagrams on the screen, a built-in trading knowledge
 base, a tray icon, a first-run setup screen and an installer. Only English is supported for now.
 
 ## What you need

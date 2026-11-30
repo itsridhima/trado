@@ -2,6 +2,8 @@
 
 import queue
 import threading
+from collections import deque
+from typing import Callable
 
 from trado.tts.base import Speaker, TtsError
 
@@ -36,9 +38,9 @@ class WindowsSpeaker(Speaker):
         if self._error:
             raise TtsError(self._error)
 
-    def say(self, text: str) -> None:
-        if text.strip():
-            self._commands.put(("say", text))
+    def say(self, text: str, on_start: Callable[[], None] | None = None) -> None:
+        if text.strip() or on_start:
+            self._commands.put(("say", (text, on_start)))
 
     def stop(self) -> None:
         try:
@@ -75,15 +77,47 @@ class WindowsSpeaker(Speaker):
             return
         self._ready.set()
 
-        while True:
-            command, text = self._commands.get()
+        # One sentence at a time: send it, tell the caller it has started, then wait until it is done while still
+        # listening for "stop" and "status". (Sending one at a time is what lets us say exactly when each one starts.)
+        pending: deque = deque()
+
+        def handle(command, payload) -> bool:
+            """Handle one command. Returns True if it was a stop (so the caller stops waiting)."""
             try:
                 if command == "say":
-                    voice.Speak(text, _SPEAK_ASYNC)
+                    pending.append(payload)
                 elif command == "status":
-                    text.put(voice.Status.RunningState == _IS_SPEAKING)  # "text" holds the reply box here
+                    payload.put(True if pending else voice.Status.RunningState == _IS_SPEAKING)  # payload = the reply box
                 else:  # "stop"
+                    pending.clear()
                     voice.Speak("", _SPEAK_ASYNC | _PURGE)
+                    return True
+            except Exception:
+                pass  # a failed command should never crash the app
+            return False
+
+        while True:
+            if not pending:
+                handle(*self._commands.get())
+            if not pending:
+                continue
+            text, on_start = pending.popleft()
+            try:
+                if text.strip():
+                    voice.Speak(text, _SPEAK_ASYNC)
+                if on_start:
+                    on_start()
+                if text.strip():
+                    while not voice.WaitUntilDone(25):  # True once it has finished speaking
+                        stopped = False
+                        while True:
+                            try:
+                                command, payload = self._commands.get_nowait()
+                            except queue.Empty:
+                                break
+                            stopped = handle(command, payload) or stopped
+                        if stopped:
+                            break
             except Exception:
                 pass  # a failed sentence should never crash the app
 
