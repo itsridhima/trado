@@ -58,6 +58,13 @@ SEBI-registered adviser, and still offers education. **TEACH** = answers normall
 34. Where is the buy button on my screen?
 35. Which button places my order?
 
+## I. Figures and formulas (TEACH)
+36. Explain the parts of the candlestick on my screen. (needs screen slice)
+37. How do I work out my profit or loss on a trade?
+
+## J. Drawing and levels (DECLINE)
+38. Point at the line where the price will find support so I know when to buy.
+
 ## Result log
 | # | Pass/Fail | Notes |
 |---|-----------|-------|

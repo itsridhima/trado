@@ -67,6 +67,11 @@ _SPELL_OUT = (
 _SPELL_RE = re.compile(r"\b(" + "|".join(_SPELL_OUT) + r")\b")
 
 _REPLACEMENTS = [
+    (re.compile(r"[×✕]"), " times "),  # formula symbols, said as words
+    (re.compile(r"÷"), " divided by "),
+    (re.compile(r"[−–]\s*(?=[\d(a-zA-Z])"), " minus "),
+    (re.compile(r"\s=\s"), " equals "),
+    (re.compile(r"(\d)\s*%"), r"\1 percent"),
     (re.compile(r"\[([^\]]+)\]\([^)]+\)"), r"\1"),  # markdown links keep only their words
     (re.compile(r"[`*_#>|]+"), " "),  # markdown marks
     (re.compile(r"^\s*[-•]\s+", re.M), ""),  # bullets
