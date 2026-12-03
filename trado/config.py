@@ -104,7 +104,7 @@ class Settings:
     stt_provider: str
     stt_language: str  # "" means auto-detect
     stt_model: str
-    tts_provider: str  # "windows" or "off"
+    tts_provider: str  # "piper" (natural, offline), "windows" or "off"
     tts_voice: str  # part of a voice name, e.g. "Zira"; "" means the Windows default
     tts_rate: int  # -10 (slow) to 10 (fast)
     mic_device: str  # "" means the Windows default microphone
@@ -124,6 +124,8 @@ class Settings:
     env_file_synced: bool  # True if that file is inside a cloud-synced folder
     env_overrides: tuple  # names of settings where the Windows environment overrides the key file
     cursor: bool = True  # True = the glowing cursor flies to what Trado points at; False = text only
+    piper_voice: str = ""  # a Piper voice name from the voices folder, or a path to its .onnx file; "" = the built-in default
+    point_refine: bool = True  # True = a second, close-up look places each pointer more exactly (uses more free tokens)
 
 
 def load_settings() -> Settings:
@@ -140,8 +142,9 @@ def load_settings() -> Settings:
         stt_provider=os.getenv("TRADO_STT_PROVIDER", "groq").strip().lower() or "groq",
         stt_language=_language(),
         stt_model=os.getenv("TRADO_STT_MODEL", "").strip() or DEFAULT_STT_MODEL,
-        tts_provider=os.getenv("TRADO_TTS", "windows").strip().lower() or "windows",
+        tts_provider=os.getenv("TRADO_TTS", "piper").strip().lower() or "piper",
         tts_voice=os.getenv("TRADO_VOICE", "").strip(),
+        piper_voice=os.getenv("TRADO_PIPER_VOICE", "").strip(),
         tts_rate=_int("TRADO_VOICE_RATE", 1, -10, 10),
         mic_device=os.getenv("TRADO_MIC_DEVICE", "").strip(),
         beep=_flag("TRADO_BEEP", True),
@@ -160,4 +163,5 @@ def load_settings() -> Settings:
         env_file_synced=bool(env_file and is_synced_path(env_file)),
         env_overrides=overrides,
         cursor=_flag("TRADO_CURSOR", True),
+        point_refine=_flag("TRADO_POINT_REFINE", True),
     )

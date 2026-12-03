@@ -28,3 +28,8 @@ class LlmProvider(ABC):
         Only the current question carries a screenshot. If `cancelled()` becomes true before the request is sent
         (for example while waiting for the free limit), stop quietly without sending it. `image_size` is the width and
         height in pixels of the screenshot, so the AI can say where something is for pointing."""
+
+    def locate(self, label: str, image_jpeg: bytes, image_size: tuple[int, int]) -> tuple[int, int] | None:
+        """Where is `label` inside this (zoomed) picture? Returns its centre (x, y) in the picture's own pixels, or None
+        if it can't tell. Used to place the pointer more exactly. A provider that can't do this just returns None."""
+        return None

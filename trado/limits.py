@@ -53,13 +53,18 @@ class RateLimiter:
         return self.window
 
     def acquire(
-        self, cost: float = 1.0, notify: Callable[[str], None] = print, cancelled: Callable[[], bool] | None = None
+        self,
+        cost: float = 1.0,
+        notify: Callable[[str], None] = print,
+        cancelled: Callable[[], bool] | None = None,
+        max_wait: float | None = None,
     ) -> float:
         """Reserve `cost` units, waiting if needed. Returns seconds waited.
 
         Raises LimitReached if the wait would be too long, and Cancelled if `cancelled()` becomes true while waiting
         (for example you pressed the hotkey again), so a question you gave up on doesn't spend your free allowance."""
         cost = min(cost, self.capacity)
+        longest = self.max_wait if max_wait is None else max_wait  # a caller can allow a shorter wait than usual
         waited, told = 0.0, False
         while True:
             if cancelled and cancelled():
@@ -70,7 +75,7 @@ class RateLimiter:
                 if wait <= 0:
                     self._events.append((now, cost))
                     return waited
-            if waited + wait > self.max_wait:
+            if waited + wait > longest:
                 raise LimitReached(wait)
             if not told and wait >= 2:  # a wait of a second or so isn't worth a message
                 notify(f"  (Staying inside Groq's free {self.label} limit: waiting about {wait:.0f} seconds...)")

@@ -2,6 +2,7 @@
 
 import base64
 import json
+import re
 import time
 from typing import Callable, Iterator
 
@@ -21,6 +22,7 @@ TEXT_TOKEN_COST = 1400  # rough size of the prompt (about 1,200 tokens) plus a s
 IMAGE_TOKEN_COST = 2100  # each screenshot counts as about 2,048 tokens on Groq
 DAILY_TOKEN_LIMIT = 200_000  # Groq's free plan for this model: about 200,000 tokens a day
 MAX_ANSWER_TOKENS = 350
+LOCATE_TOKEN_COST = 2200  # a close-up look: Groq counts about 2,100 tokens for any picture, plus the short question
 
 
 def describe_cost(text_questions: int = 0, screenshot_questions: int = 0) -> str:
@@ -72,6 +74,21 @@ class ThinkFilter:
         rest = "" if self._inside else self._buf
         self._buf = ""
         return rest
+
+
+_LOCATION = re.compile(r"^\D{0,6}(\d{1,5})\s*,\s*(\d{1,5})\D{0,6}$")
+
+
+def parse_location(text: str, image_size: tuple[int, int]) -> tuple[int, int] | None:
+    """Read an answer like "523,110" (nothing else) into a position inside the picture. Anything else gives None."""
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+    match = _LOCATION.match(text)
+    if not match:
+        return None
+    x, y = int(match.group(1)), int(match.group(2))
+    if x >= image_size[0] or y >= image_size[1]:
+        return None  # outside the picture: not believable
+    return x, y
 
 
 def _error_text(raw: bytes) -> str:
@@ -231,6 +248,48 @@ class GroqVisionProvider(LlmProvider):
             if status >= 500:
                 raise LlmError(f"Groq had a problem on its side (error {status}). Try again soon.")
             raise LlmError(f"Groq returned an unexpected error ({status}).")
+
+    def locate(self, label: str, image_jpeg: bytes, image_size: tuple[int, int]) -> tuple[int, int] | None:
+        """A second, close-up look: where is `label` in this enlarged piece of the screen? None on any problem, because
+        this only makes the pointer more exact; the first guess is used when it fails."""
+        try:
+            self._request_limiter.acquire(1, notify=lambda _: None, max_wait=12.0)
+            self._token_limiter.acquire(LOCATE_TOKEN_COST, notify=lambda _: None, max_wait=12.0)
+        except (LimitReached, Cancelled):
+            return None
+        b64 = base64.b64encode(image_jpeg).decode("ascii")
+        prompt = (
+            f"This image is a zoomed {image_size[0]}x{image_size[1]} pixel piece of a screen. Where is the \"{label}\"? "
+            "Answer with only its centre as two numbers x,y in this image, like 120,80. If it is not in the picture, answer none."
+        )
+        payload = {
+            "model": self._model,
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+            ]}],
+            "temperature": 0,
+            "max_completion_tokens": 30,
+        }
+        if self._reasoning_effort:
+            payload["reasoning_effort"] = self._reasoning_effort
+        try:
+            for attempt in (1, 2):
+                response = httpx.post(API_URL, headers={"Authorization": f"Bearer {self._api_key}"}, json=payload,
+                                      timeout=httpx.Timeout(20.0, connect=10.0))
+                if response.status_code == 429 and attempt == 1:  # the free per-minute limit: the answer just used it up
+                    wait = self._wait_seconds(response.headers.get("retry-after", ""), 1)
+                    if wait <= 8:
+                        time.sleep(wait + 0.5)
+                        continue
+                break
+            if response.status_code != 200:
+                return None
+            text = response.json()["choices"][0]["message"]["content"] or ""
+            self._usage.record(LOCATE_TOKEN_COST)
+        except Exception:
+            return None
+        return parse_location(text, image_size)
 
     @staticmethod
     def _read_stream(response: httpx.Response) -> Iterator[str]:

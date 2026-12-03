@@ -2,7 +2,7 @@
 
 import ctypes
 import io
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import mss
 from PIL import Image
@@ -53,6 +53,38 @@ def _pick_monitor(monitors: list[dict]) -> dict:
     return singles[0]  # primary screen
 
 
+ZOOM_BOX = (504, 315)  # a piece of the real screen this big is cut out around a first guess...
+ZOOM_OUT = (1008, 630)  # ...and enlarged to this size, so the AI can place small things much more exactly
+
+
+@dataclass(frozen=True)
+class Zoom:
+    """An enlarged piece of the screen (in memory only) and how to turn a position inside it back into a screen position."""
+
+    jpeg: bytes
+    size: tuple[int, int]  # size of the enlarged picture that is sent
+    left: int  # where the piece starts, in real pixels from the captured monitor's top-left corner
+    top: int
+    width: int  # how big the piece is, in real pixels
+    height: int
+
+    def to_screen(self, x: float, y: float) -> tuple[float, float]:
+        """A position in the enlarged picture -> real pixels from the monitor's top-left corner."""
+        return self.left + x * self.width / self.size[0], self.top + y * self.height / self.size[1]
+
+
+def zoom_around(image: Image.Image, cx: float, cy: float, box=ZOOM_BOX, out=ZOOM_OUT, quality: int = JPEG_QUALITY) -> Zoom:
+    """Cut a piece out of the full-size screenshot, centred on (cx, cy) but kept inside the screen, and enlarge it."""
+    image = image.convert("RGB")
+    width, height = min(box[0], image.width), min(box[1], image.height)
+    left = int(min(max(cx - width / 2, 0), image.width - width))
+    top = int(min(max(cy - height / 2, 0), image.height - height))
+    piece = image.crop((left, top, left + width, top + height)).resize(out, Image.LANCZOS)
+    buffer = io.BytesIO()
+    piece.save(buffer, format="JPEG", quality=quality)
+    return Zoom(buffer.getvalue(), out, left, top, width, height)
+
+
 @dataclass(frozen=True)
 class Capture:
     """A screenshot (in memory only) plus what is needed to turn a position in it into a real screen position."""
@@ -60,6 +92,7 @@ class Capture:
     jpeg: bytes
     image_size: tuple[int, int]  # size of the shrunk picture that is sent to the AI
     monitor: tuple[int, int, int, int]  # left, top, width, height of the captured monitor in real screen pixels
+    full: Image.Image | None = field(default=None, repr=False, compare=False)  # the full-size picture, kept in memory for zooming
 
     @property
     def geometry(self) -> Geometry:
@@ -97,7 +130,7 @@ def capture_screen(max_side: int = MAX_SIDE) -> Capture:
         shot = sct.grab(monitor)
         image = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
     jpeg, size = encode_jpeg_sized(image, max_side)
-    return Capture(jpeg, size, (monitor["left"], monitor["top"], monitor["width"], monitor["height"]))
+    return Capture(jpeg, size, (monitor["left"], monitor["top"], monitor["width"], monitor["height"]), image)
 
 
 def capture_screen_jpeg() -> bytes:

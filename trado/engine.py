@@ -8,6 +8,7 @@ sensitive-page check, the beep) is handed in, so tests can use fakes.
 """
 
 import threading
+from concurrent.futures import Future
 from typing import Callable
 
 from trado.audio import is_too_quiet
@@ -15,12 +16,17 @@ from trado.events import (AnswerEnd, Heard, Listening, Notice, Point, PointingDo
                           Transcribing)
 from trado.llm import LlmError
 from trado.memory import ConversationMemory, is_forget_request, is_non_answer
-from trado.pointing import MARK, MAX_POINTS, PointTagFilter, parse_point_tag, resolve_height_fix
+from trado.pointing import MARK, MAX_POINTS, PointTagFilter, moved_target, parse_point_tag, resolve_height_fix
 from trado.privacy import redact_sensitive
+from trado.screen import zoom_around
 from trado.screen_need import needs_screenshot
 from trado.stt import SttError
 from trado.textsafe import sanitize_message, strip_control
 from trado.tts.text import SentenceSplitter, clean_for_speech
+
+
+REFINE_MAX_POINTS = 2  # close-up looks are done for the first this-many pointers of an answer
+REFINE_WAIT_SECONDS = 12.0  # the longest the cursor waits for a close-up look before using the first guess
 
 
 class Engine:
@@ -56,6 +62,44 @@ class Engine:
 
     def _is_current(self, turn: int) -> bool:
         return turn == self._turn
+
+    # ---------- placing a pointer more exactly ----------
+
+    def _start_refine(self, target, capture):
+        """Start a close-up look at the spot the AI first pointed at. Returns a function that gives the more exact target
+        (waiting a few seconds at most), or None when this isn't possible. Any problem means the first guess is used."""
+        locate = getattr(self.llm, "locate", None)
+        full = getattr(capture, "full", None)
+        if not (self.settings.point_refine and locate and full is not None and target.label):
+            return None
+        geometry = capture.geometry
+        cx, cy = target.x - geometry.left, target.y - geometry.top
+
+        def look() -> object:
+            zoom = zoom_around(full, cx, cy)
+            found = locate(target.label, zoom.jpeg, zoom.size)
+            if found is None:
+                return target
+            x, y = zoom.to_screen(*found)
+            return moved_target(target, geometry, x, y)
+
+        future: Future = Future()
+
+        def work() -> None:
+            try:
+                future.set_result(look())
+            except Exception as err:
+                future.set_exception(err)
+
+        threading.Thread(target=work, daemon=True).start()  # at most six of these per answer
+
+        def result():
+            try:
+                return future.result(timeout=REFINE_WAIT_SECONDS)
+            except Exception:
+                return target
+
+        return result
 
     # ---------- the hotkey ----------
 
@@ -163,7 +207,15 @@ class Engine:
                 if target is None:
                     return None
                 points_sent += 1
-                return lambda: self._is_current(turn) and emit(Point(target))
+                # A close-up look, running while the voice talks. Only for the first few things: each one costs about 2,000 of
+                # Groq's free tokens and the free plan allows only about 7,000 a minute.
+                refined = self._start_refine(target, capture) if points_sent <= REFINE_MAX_POINTS else None
+
+                def fire() -> None:
+                    if self._is_current(turn):
+                        emit(Point(refined() if refined else target))
+
+                return fire
 
             def say_with_points(spoken: str, callbacks: list) -> None:
                 """Speak the text; the pointers for it fire (in order) when it starts."""

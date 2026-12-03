@@ -95,6 +95,23 @@ def parse_point_tag(tag: str | None, geometry: Geometry | None, correct_height: 
     )
 
 
+def moved_target(target: Target, geometry: Geometry, x: float, y: float) -> Target:
+    """The same target, moved to a more exact spot: (x, y) in real pixels from the captured monitor's top-left corner."""
+    rel_x = min(max(int(x), 0), geometry.width - 1)
+    rel_y = min(max(int(y), 0), geometry.height - 1)
+    image_x = min(round(rel_x * geometry.image_width / geometry.width), geometry.image_width - 1)
+    image_y = min(round(rel_y * geometry.image_height / geometry.height), geometry.image_height - 1)
+    return Target(
+        x=geometry.left + rel_x,
+        y=geometry.top + rel_y,
+        label=target.label,
+        across=image_x / max(1, geometry.image_width - 1),
+        down=image_y / max(1, geometry.image_height - 1),
+        image_x=image_x,
+        image_y=image_y,
+    )
+
+
 def describe_target(target: Target) -> str:
     name = f' "{target.label}"' if target.label else ""
     return (
