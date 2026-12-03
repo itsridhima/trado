@@ -1,6 +1,34 @@
 # Changelog
 
 ## Unreleased
+### A natural-sounding voice (Piper)
+- Trado can now speak with Piper, a free neural voice that runs on your PC (nothing is sent anywhere). The default is
+  en_GB-jenny_dioco-medium. Sentences are turned into sound a little ahead of time, and the glowing cursor still moves as
+  each sentence begins. Choose it with TRADO_TTS=piper; TRADO_PIPER_VOICE picks another voice file from the voices folder.
+- If the voice files are missing, Trado says so and uses the Windows voice instead, so it is never silent.
+- The voice files (about 63 MB each, from huggingface.co/rhasspy/piper-voices) are not in the repository: the voices folder is
+  ignored by git. Starting Trado takes about 3 seconds longer to load the voice.
+- `python -m tools.piper_samples` plays every voice in the folder; `python -m tools.voice_samples` plays the Windows ones.
+
+### More exact pointing: a close-up second look
+- After the AI says where something is, Trado cuts a piece of the real screen around that spot (about a quarter of the
+  screen's width), enlarges it and asks the AI again where the thing is inside it. The answer replaces the first guess, so
+  the cursor lands closer and is less likely to land on a neighbouring item. On a fake chart the miss for a thin candle wick went
+  from 18 to 9 pixels, and other parts of the same chart were 4 to 8 pixels off in an earlier test.
+- Limits, honestly: each close-up costs about 2 thousand free tokens, and Groq's free plan allows about 7 thousand a minute,
+  so only the first two things in an answer get one, and a close-up that has to wait too long is skipped (the first guess is
+  used). Switch it off with TRADO_POINT_REFINE=false. The close-up image is kept in memory only, like the screenshot.
+- A grid with numbers on the screenshot and a bigger screenshot were also tried; neither helped (the AI snapped to the grid lines).
+- Not yet tested on your real screen.
+
+### Teaching a figure or a formula (step 2 of the pointing upgrade)
+- Trado now explains a figure part by part while pointing (a candlestick's body and wicks, volume bars, an order book's bid,
+  ask and gap, a profit and loss table), and says trading formulas in plain words, pointing at each number it names
+  (profit or loss, percentage change, price to earnings ratio).
+- Formula symbols such as times, divide, minus, equals and percent are spoken as words by the voice.
+- It never calls a point or line a target, support, resistance, or a place to enter or exit.
+- Three new guardrail questions (36 to 38). Not yet tested by voice.
+
 ### Pointing at several things, one after another (step 1 of the pointing upgrade)
 - Ask about several things at once ("explain head and shoulders and the bearish flag") and the cursor now visits each one in
   order, flying there as Trado starts explaining it, staying while it explains, then going back after the last one.

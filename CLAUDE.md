@@ -44,6 +44,9 @@ streamed vision-AI answer (Groq qwen/qwen3.8-27b) -> spoken sentence by sentence
 Pressing the hotkey again interrupts. `python -m tools.run_guardrails` checks answers against the product rules.
 Round 2 so far: short memory (last 5 exchanges, text only, in memory only; "forget that" clears it) is built and tested,
 and screenshots are sent only when the question looks screen-related (trado/screen_need.py; TRADO_SCREEN_MODE=always disables the rule).
+Pointing accuracy: a close-up second look (engine._start_refine, screen.zoom_around, llm.locate; TRADO_POINT_REFINE) re-places the
+first two pointers of an answer; each costs ~2K Groq tokens and the free plan allows ~7K a minute, so later ones keep the first guess.
+Step 2 (teaching figures and formulas by pointing, spoken formula symbols in trado/tts/text.py) is built, not yet tested by voice.
 Pointing, first half: the AI's [POINT:x,y:label] tag is hidden, validated and printed as a screen position (trado/pointing.py);
 the glowing cursor now flies to each target in the terminal version too (trado/ui/runner.py, TRADO_CURSOR), one after another in time with the voice (several [POINT] tags per answer, each BEFORE the sentence it explains; trado/pointing.py PointTagFilter + MARK, engine.py, tts say(on_start)). Calibrate with `python -m tools.run_pointing_test` (also try --aspect 16:9).
 Measured: for qwen/qwen3.8-27b on Groq the AI's up-and-down pointer number is too small by height/width, and its sideways number

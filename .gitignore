@@ -35,3 +35,6 @@ Desktop.ini
 
 # Optional reports written by the guardrail runner
 report*.md
+
+# Downloaded voice files (large)
+voices/

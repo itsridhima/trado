@@ -58,6 +58,12 @@ class CleanForSpeechTests(unittest.TestCase):
         self.assertEqual(clean_for_speech("**Bold** and `code` and [link](http://x.io)"), "Bold and code and link")
         self.assertEqual(clean_for_speech("- first point"), "first point")
 
+    def test_formula_symbols_are_said_as_words(self):
+        self.assertEqual(clean_for_speech("(sell − buy) × quantity"), "(sell minus buy) times quantity")
+        self.assertEqual(clean_for_speech("price ÷ earnings"), "price divided by earnings")
+        self.assertEqual(clean_for_speech("Profit = 500"), "Profit equals 500")
+        self.assertEqual(clean_for_speech("It rose 5% today"), "It rose 5 percent today")
+
 
 class SpeakerTests(unittest.TestCase):
     def test_off_gives_a_silent_speaker(self):
@@ -272,7 +278,7 @@ class SettingsTests(unittest.TestCase):
     def test_defaults(self):
         s = self.load()
         self.assertEqual((s.hotkey, s.stt_model, s.stt_language, s.tts_provider, s.tts_rate),
-                         ("ctrl+alt_l", "whisper-large-v3", "en", "windows", 1))
+                         ("ctrl+alt_l", "whisper-large-v3", "en", "piper", 1))
 
     def test_overrides_and_limits(self):
         s = self.load(TRADO_STT_MODEL="whisper-large-v3-turbo", TRADO_STT_LANGUAGE="auto",
